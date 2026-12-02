@@ -278,7 +278,12 @@ SteamGameClientBridge::~SteamGameClientBridge()
 
 uint32 SteamGameClientBridge::GetAuthTicket(unsigned char* data, int buflen)
 {
-	uint32 writtenlen;
+	uint32 writtenlen = 0;
+
+	if(data == NULL || buflen < 10)
+	{
+		return 0;
+	}
 
 	if(m_hAuthTicket != k_HAuthTicketInvalid)
 	{
@@ -291,7 +296,7 @@ uint32 SteamGameClientBridge::GetAuthTicket(unsigned char* data, int buflen)
 	//Com_Printf(CON_CHANNEL_SYSTEM, "Ticket %x, len %d\n", (unsigned int)m_hAuthTicket, writtenlen);
 
 
-	if(writtenlen < 10)
+	if(m_hAuthTicket == k_HAuthTicketInvalid || writtenlen < 10 || writtenlen > (uint32)buflen)
 	{
 		if ( m_hAuthTicket != k_HAuthTicketInvalid )
 		{

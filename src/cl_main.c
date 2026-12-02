@@ -974,6 +974,22 @@ void CL_DiscordShutdown(){
 
 void RunImageChecks();
 
+/* Inspect authentication support without leaking credentials or tickets. */
+static void CL_AuthStatus_f(void)
+{
+#ifdef OFFICIAL
+    Com_Printf(CON_CHANNEL_CLIENT,
+        "CoD4x authentication: official provider compiled in (server acceptance not yet verified)\n");
+#else
+    Com_Printf(CON_CHANNEL_CLIENT,
+        "CoD4x authentication: public build; protected servers need the authorized client-auth provider\n");
+#endif
+    Com_Printf(CON_CHANNEL_CLIENT, "Steam API: %s\n",
+        Com_SteamClientApi_IsLoaded() ? "loaded" : "not loaded");
+    Com_Printf(CON_CHANNEL_CLIENT,
+        "Steam tickets are issued only when requested by a server; ticket data is not displayed.\n");
+}
+
 void CL_InitOnceForAllClients(){
 
   #define cl_initOnce_unknown1 *((int*)(cl_initOnce_unknown1_ADDR))
@@ -1054,6 +1070,7 @@ void CL_InitOnceForAllClients(){
   Cmd_AddCommand("cmd", CL_ForwardToServer_f);
   Cmd_AddCommand("configstrings", CL_Configstrings_f);
   Cmd_AddCommand("clientinfo", CL_Clientinfo_f);
+  Cmd_AddCommand("authstatus", CL_AuthStatus_f);
   Cmd_AddCommand("vid_restart", CL_Vid_Restart_WithClNvidiaCleanup_f);
   Cmd_AddCommand("snd_restart", CL_Snd_Restart_f);
   Cmd_AddCommand("disconnect", CL_Disconnect_f);
@@ -3996,13 +4013,14 @@ qboolean CL_OOBErrorParser(char* string)
 		return 0;
 	}
 
-    if(Cmd_Argc() >= 1)
+    // The error code is argv[1]; argv[0] is the OOBErrorParser marker.
+    if(Cmd_Argc() >= 2)
     {
         if(Q_stricmp(Cmd_Argv(1), "protocolmismatch") == 0)
         {
             Com_PrintError(CON_CHANNEL_ERROR, "You need to update to a newer CoD4x version to join this server\n");
         }
-        else if(Q_stricmp(Cmd_Argv(1), "steamonly"))
+        else if(Q_stricmp(Cmd_Argv(1), "steamonly") == 0)
         {
             Com_PrintError(CON_CHANNEL_ERROR, "You need to have Steam running to join this server\n");
         }
@@ -7034,6 +7052,7 @@ void CL_ProcessSteamAuthorizeRequest(const char* s, uint64_t serversteamid)
 	if(!Q_stricmp(arg1, "reset"))
 	{
 		steamAuthTicketLength = 0;
+		Com_SteamClientApi_CancelAuthTicket();
 		Cmd_EndTokenizedString();
 		return;
 	}
@@ -7086,8 +7105,10 @@ void CL_ProcessSteamAuthorizeRequest(const char* s, uint64_t serversteamid)
 		steamAuthTicketNum++;
 	}
 
-	if(steamAuthTicketLength < 1 || (steamAuthTicketLength + 40) > sizeof(data)){
-		//Com_Printf("Invalid auth ticket returned. Length: %d\n", steamAuthTicketLength);
+	if(steamAuthTicketLength < 10 || (size_t)(steamAuthTicketLength + 40) > sizeof(data)){
+		Com_PrintError(CON_CHANNEL_CLIENT,
+			"Steam authentication: no valid session ticket available; check Steam login and game ownership\n");
+		steamAuthTicketLength = 0;
 		Cmd_EndTokenizedString();
 		return;
 	}
@@ -7097,6 +7118,14 @@ void CL_ProcessSteamAuthorizeRequest(const char* s, uint64_t serversteamid)
 	//Number of ticket
 	MSG_WriteLong(&msg, steamAuthTicketNum);
 	steamid = Com_SteamClientApi_GetSteamID( );
+	if(steamid == 0)
+	{
+		Com_PrintError(CON_CHANNEL_CLIENT, "Steam authentication: no valid Steam ID available\n");
+		Com_SteamClientApi_CancelAuthTicket();
+		steamAuthTicketLength = 0;
+		Cmd_EndTokenizedString();
+		return;
+	}
 	//Steamid
 	MSG_WriteInt64(&msg, steamid);
 	Com_SteamClientApi_GetLocalPlayerName(playername, sizeof(playername));

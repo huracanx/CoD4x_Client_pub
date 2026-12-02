@@ -2,7 +2,12 @@ cmake_minimum_required(VERSION 3.15)
 set(CMAKE_SYSTEM_NAME Windows)
 project(CoD4X-client VERSION 1.0.0 LANGUAGES ASM_NASM C CXX)
 
-option(OFFICIAL_BUILD "Build official release" OFF)
+option(OFFICIAL_BUILD "Build with an authorized CoD4x client-auth provider" OFF)
+set(COD4X_CLIENT_AUTH_SOURCE_DIR "" CACHE PATH
+    "Path to an authorized local checkout of the proprietary CoD4x client-auth module")
+if(NOT OFFICIAL_BUILD)
+    message(STATUS "Public CoD4x build: official client authentication is not included; servers requiring it will reject this client")
+endif()
 
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
