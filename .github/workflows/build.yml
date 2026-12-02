@@ -1,58 +1,122 @@
-name: build
+name: Build CoD4x client
 
 on:
   push:
-    branches:
-      - master
-      - develop
-    tags:
-      - '*'
+    branches: [master, develop, main]
+    tags: ['*']
   pull_request:
-    branches:
-      - master
-      - develop
+    branches: [master, develop, main]
+  workflow_dispatch:
+
+# CI builds the public client. The private CoD4x client-auth provider is not
+# available in this repository; enabling OFFICIAL_BUILD here would require
+# authorized access to that separate module.
+permissions:
+  contents: read
 
 jobs:
-  linux:
-    name: Linux
-    runs-on: ubuntu-latest
+  build:
+    name: Windows x86 (MinGW cross-build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v2
-      with:
-        fetch-depth: 0
+      - name: Checkout sources
+        uses: actions/checkout@v4
 
-    - name: Install prerequisites
-      run: |
-        sudo apt-get install cmake g++-mingw-w64-i686-posix mingw-w64-i686-dev
-        sudo dpkg --add-architecture i386
-        sudo apt-get update
-        sudo apt-get install nasm:i386
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build \
+            gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix \
+            mingw-w64-i686-dev nasm
+          i686-w64-mingw32-gcc --version
+          i686-w64-mingw32-g++ --version
+          nasm --version
 
-    - name: Start SSH agent and add private key
-      uses: webfactory/ssh-agent@v0.9.1
-      with:
-        ssh-private-key: ${{ secrets.CLIENT_AUTH_DEPLOY_KEY }}
+      - name: Configure (public client)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc \
+            -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++ \
+            -DOFFICIAL_BUILD=OFF
 
-    - name: CMake Configure
-      run: |
-        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++ -DOFFICIAL_BUILD=ON
+      - name: Build Windows DLL
+        run: cmake --build build --parallel 2
 
-    - name: Build
-      run: |
-        cmake --build build --parallel
-        ln -s build/bin/cod4x_*.dll .
-        ln -s assets/cod4x/main/*.iwd .
-        ln -s assets/cod4x/zone/*.ff .
-        sha1sum cod4x_*.dll *.iwd *.ff > hashes.txt
+      - name: Prepare distributable and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
 
-    - name: Publish release
-      if: startsWith(github.ref, 'refs/tags/')
-      uses: ncipollo/release-action@v1
-      with:
-        allowUpdates: true
-        tag: ${{ github.ref_name }}
-        artifacts: "build/bin/cod4x_*.dll,assets/cod4x/main/*.iwd,assets/cod4x/zone/*.ff,assets/cod4x/core,assets/cod4x/mss,hashes.txt"
-        token: ${{ secrets.GITHUB_TOKEN }}
+          dlls=(build/bin/cod4x_*.dll)
+          iwd_files=(assets/cod4x/main/*.iwd)
+          ff_files=(assets/cod4x/zone/*.ff)
+          if (( ${#dlls[@]} == 0 || ${#iwd_files[@]} == 0 || ${#ff_files[@]} == 0 )); then
+            echo '::error::Required build DLL or game assets are missing'
+            exit 1
+          fi
+          test -f assets/cod4x/core
+          test -f assets/cod4x/mss
 
+          package=dist/cod4x-client-win32
+          mkdir -p "$package/main" "$package/zone"
+          cp "${dlls[@]}" "$package/"
+          cp "${iwd_files[@]}" "$package/main/"
+          cp "${ff_files[@]}" "$package/zone/"
+          cp assets/cod4x/core assets/cod4x/mss "$package/"
+
+          (
+            cd "$package"
+            find . -type f ! -name SHA256SUMS -print0 \
+              | sort -z \
+              | xargs -0 sha256sum > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cod4x-client-win32
+          path: dist/cod4x-client-win32/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish tagged GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cod4x-client-win32
+          path: release/cod4x-client-win32
+
+      - name: Verify and package release
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release/cod4x-client-win32
+            sha256sum -c SHA256SUMS
+          )
+          cd release
+          zip -qr cod4x-client-win32.zip cod4x-client-win32
+
+      - name: Create or update GitHub Release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ github.ref_name }}
+          allowUpdates: true
+          replacesArtifacts: true
+          artifactErrorsFailBuild: true
+          generateReleaseNotes: true
+          artifacts: release/cod4x-client-win32.zip
